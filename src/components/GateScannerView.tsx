@@ -68,6 +68,7 @@ export function GateScannerView({
   >([]);
 
   const scannerRef = useRef<Html5Qrcode | null>(null);
+  const isVerifyingRef = useRef<boolean>(false);
   const lastScannedRef = useRef<{ code: string; at: number }>({ code: '', at: 0 });
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const resultPanelRef = useRef<HTMLDivElement | null>(null);
@@ -128,19 +129,25 @@ export function GateScannerView({
 
   const verifyCode = useCallback(
     async (rawInput: string) => {
-      const decoded = decodeQRPayload(rawInput);
-      if (!decoded) {
-        setResult({
-          kind: 'not_found',
-          rawCode: rawInput.slice(0, 60),
-        });
-        speakConfirmation('Invalid QR code. Guest pass not recognized.');
-        return;
-      }
+      if (isVerifyingRef.current) return;
+      isVerifyingRef.current = true;
 
-      setResult({ kind: 'loading', rawCode: decoded.passId });
+      // Stop live camera immediately upon scan so it never loops "Checking guest registry..."
+      await stopCamera();
 
       try {
+        const decoded = decodeQRPayload(rawInput);
+        if (!decoded) {
+          setResult({
+            kind: 'not_found',
+            rawCode: rawInput.slice(0, 60),
+          });
+          speakConfirmation('Invalid QR code. Guest pass not recognized.');
+          return;
+        }
+
+        setResult({ kind: 'loading', rawCode: decoded.passId });
+
         const pass = await getPassById(decoded.passId);
         if (!pass) {
           setResult({ kind: 'not_found', rawCode: decoded.passId });
@@ -179,12 +186,14 @@ export function GateScannerView({
           kind: 'error',
           message: 'Could not connect to guest database. Please check your internet connection.',
         });
+      } finally {
+        isVerifyingRef.current = false;
       }
     },
-    [speakConfirmation]
+    [speakConfirmation, stopCamera]
   );
 
-  const startCamera = async () => {
+  const startCamera = useCallback(async () => {
     setCameraError(null);
     await stopCamera();
 
@@ -202,8 +211,9 @@ export function GateScannerView({
         (decodedText) => {
           const now = Date.now();
           if (
-            decodedText === lastScannedRef.current.code &&
-            now - lastScannedRef.current.at < 3500
+            isVerifyingRef.current ||
+            (decodedText === lastScannedRef.current.code &&
+              now - lastScannedRef.current.at < 3500)
           ) {
             return;
           }
@@ -222,7 +232,7 @@ export function GateScannerView({
         'Camera permission denied or no camera available on this device. You can still upload a QR Pass image or enter the Pass ID below.'
       );
     }
-  };
+  }, [stopCamera, verifyCode]);
 
   const handleImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -346,9 +356,15 @@ export function GateScannerView({
   };
 
   const handleNextScan = () => {
+    isVerifyingRef.current = false;
+    lastScannedRef.current = { code: '', at: 0 };
     setResult({ kind: 'idle' });
     setManualCode('');
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    // Automatically restart live camera once scanner box is visible again
+    window.setTimeout(() => {
+      void startCamera();
+    }, 120);
   };
 
   return (
@@ -476,7 +492,7 @@ export function GateScannerView({
               {!cameraActive ? (
                 <button
                   type="button"
-                  onClick={startCamera}
+                  onClick={() => void startCamera()}
                   className="flex-1 inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-semibold bg-[#D4AF37] text-[#0B0C10] rounded hover:bg-[#E5C558] transition-colors whitespace-nowrap"
                 >
                   <Camera className="w-4 h-4" aria-hidden="true" />
@@ -485,7 +501,7 @@ export function GateScannerView({
               ) : (
                 <button
                   type="button"
-                  onClick={stopCamera}
+                  onClick={() => void stopCamera()}
                   className="flex-1 inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-semibold bg-white/10 text-[#F4F1EA] border border-white/20 rounded hover:bg-white/15 transition-colors whitespace-nowrap"
                 >
                   <CameraOff className="w-4 h-4" aria-hidden="true" />
