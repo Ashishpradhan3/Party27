@@ -7,8 +7,12 @@ import {
   CheckCircle2,
   ImageUp,
   KeyRound,
+  Minus,
+  Plus,
   RotateCcw,
   Search,
+  UserPlus,
+  Users,
   Volume2,
   VolumeX,
   XCircle,
@@ -31,7 +35,7 @@ interface GateScannerViewProps {
 type VerificationState =
   | { kind: 'idle' }
   | { kind: 'loading'; rawCode: string }
-  | { kind: 'verified'; pass: GuestPass; alreadyCheckedIn: boolean; justConfirmedNow: boolean }
+  | { kind: 'verified'; pass: GuestPass; justConfirmedNow: boolean }
   | { kind: 'not_found'; rawCode: string }
   | { kind: 'error'; message: string };
 
@@ -43,12 +47,24 @@ export function GateScannerView({
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [voiceEnabled, setVoiceEnabled] = useState(true);
-  const [autoCheckIn, setAutoCheckIn] = useState(true);
   const [manualCode, setManualCode] = useState('');
   const [result, setResult] = useState<VerificationState>({ kind: 'idle' });
   const [updatingCheckIn, setUpdatingCheckIn] = useState(false);
+
+  // Entry count & member selection state for partial/extra check-in
+  const [enteringNow, setEnteringNow] = useState<number>(1);
+  const [selectedNames, setSelectedNames] = useState<string[]>([]);
+
   const [recentScans, setRecentScans] = useState<
-    Array<{ passId: string; familyName: string; guestName: string; memberCount: number; time: string }>
+    Array<{
+      passId: string;
+      familyName: string;
+      guestName: string;
+      entered: number;
+      registered: number;
+      extra: number;
+      time: string;
+    }>
   >([]);
 
   const scannerRef = useRef<Html5Qrcode | null>(null);
@@ -93,6 +109,14 @@ export function GateScannerView({
     };
   }, [stopCamera]);
 
+  const initializePassControls = (pass: GuestPass) => {
+    const totalReg = (pass.memberCount || 1) + (pass.kidsCount ?? 0);
+    const alreadyIn = pass.checkedInCount ?? (pass.checkedIn ? totalReg : 0);
+    const remaining = Math.max(1, totalReg - alreadyIn);
+    setEnteringNow(remaining);
+    setSelectedNames([]);
+  };
+
   const verifyCode = useCallback(
     async (rawInput: string) => {
       const decoded = decodeQRPayload(rawInput);
@@ -115,64 +139,30 @@ export function GateScannerView({
           return;
         }
 
-        const wasAlreadyCheckedIn = Boolean(pass.checkedIn);
-        let finalPass = pass;
-        let justConfirmedNow = false;
-
-        if (!wasAlreadyCheckedIn && autoCheckIn && isAdmin) {
-          try {
-            await setGuestCheckInAsAdmin(pass.passId, true);
-            const refreshed = await getPassById(pass.passId);
-            if (refreshed) finalPass = refreshed;
-            else finalPass = { ...pass, checkedIn: true };
-            justConfirmedNow = true;
-            onCheckInUpdated?.();
-          } catch (err) {
-            console.error('Auto check-in failed:', err);
-          }
-        }
+        initializePassControls(pass);
 
         setResult({
           kind: 'verified',
-          pass: finalPass,
-          alreadyCheckedIn: wasAlreadyCheckedIn,
-          justConfirmedNow,
+          pass,
+          justConfirmedNow: false,
         });
 
-        setRecentScans((prev) => {
-          const filtered = prev.filter((item) => item.passId !== finalPass.passId);
-          return [
-            {
-              passId: finalPass.passId,
-              familyName: finalPass.familyName,
-              guestName: finalPass.guestName,
-              memberCount: finalPass.memberCount,
-              time: new Date().toLocaleTimeString('en-IN', {
-                hour: '2-digit',
-                minute: '2-digit',
-              }),
-            },
-            ...filtered,
-          ].slice(0, 8);
-        });
+        const totalReg = (pass.memberCount || 1) + (pass.kidsCount ?? 0);
+        const alreadyIn = pass.checkedInCount ?? (pass.checkedIn ? totalReg : 0);
+        const remaining = Math.max(0, totalReg - alreadyIn);
 
-        const kids = finalPass.kidsCount ?? 0;
-        const countSpeech = `${finalPass.memberCount} ${finalPass.memberCount === 1 ? 'adult' : 'adults'}${
-          kids > 0 ? ` and ${kids} ${kids === 1 ? 'kid' : 'kids'}` : ''
-        }`;
-
-        if (wasAlreadyCheckedIn) {
-          speakConfirmation(`Already checked in. ${finalPass.guestName}, ${countSpeech}.`);
+        if (alreadyIn > 0 && remaining > 0) {
+          speakConfirmation(
+            `${pass.guestName}. ${alreadyIn} already entered, ${remaining} remaining. Select entering count.`
+          );
+        } else if (alreadyIn >= totalReg && totalReg > 0) {
+          speakConfirmation(
+            `Already checked in. ${pass.guestName}, ${alreadyIn} of ${totalReg} entered.`
+          );
         } else {
-          speakConfirmation(`Yes, confirmed! ${finalPass.guestName}, ${countSpeech} verified.`);
-          if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-            void confetti({
-              particleCount: 40,
-              spread: 55,
-              origin: { y: 0.65 },
-              colors: ['#10B981', '#D4AF37', '#F4F1EA'],
-            });
-          }
+          speakConfirmation(
+            `Pass verified. ${pass.guestName}, ${totalReg} registered. Confirm entering count.`
+          );
         }
       } catch (err) {
         console.error('Verification lookup failed:', err);
@@ -182,7 +172,7 @@ export function GateScannerView({
         });
       }
     },
-    [autoCheckIn, isAdmin, onCheckInUpdated, speakConfirmation]
+    [speakConfirmation]
   );
 
   const startCamera = async () => {
@@ -255,21 +245,92 @@ export function GateScannerView({
     void verifyCode(manualCode);
   };
 
-  const handleToggleCheckIn = async (pass: GuestPass, targetState: boolean) => {
+  const toggleNameSelection = (name: string) => {
+    setSelectedNames((prev) => {
+      const exists = prev.includes(name);
+      const updated = exists ? prev.filter((n) => n !== name) : [...prev, name];
+      if (updated.length > 0) {
+        setEnteringNow(updated.length);
+      }
+      return updated;
+    });
+  };
+
+  const handleConfirmEntry = async (pass: GuestPass) => {
+    if (!isAdmin || enteringNow < 1) return;
+    setUpdatingCheckIn(true);
+    try {
+      const updatedGuest = await setGuestCheckInAsAdmin(pass.passId, true, {
+        enteringCount: enteringNow,
+        selectedNames,
+      });
+
+      const totalReg = (updatedGuest.memberCount || 1) + (updatedGuest.kidsCount ?? 0);
+      const totalIn = updatedGuest.checkedInCount ?? enteringNow;
+      const extra = updatedGuest.extraGuestsCount ?? Math.max(0, totalIn - totalReg);
+
+      setResult({
+        kind: 'verified',
+        pass: updatedGuest,
+        justConfirmedNow: true,
+      });
+
+      setRecentScans((prev) => {
+        const filtered = prev.filter((item) => item.passId !== updatedGuest.passId);
+        return [
+          {
+            passId: updatedGuest.passId,
+            familyName: updatedGuest.familyName,
+            guestName: updatedGuest.guestName,
+            entered: totalIn,
+            registered: totalReg,
+            extra,
+            time: new Date().toLocaleTimeString('en-IN', {
+              hour: '2-digit',
+              minute: '2-digit',
+            }),
+          },
+          ...filtered,
+        ].slice(0, 8);
+      });
+
+      speakConfirmation(
+        `Entry confirmed for ${enteringNow} ${enteringNow === 1 ? 'guest' : 'guests'}. Total entered ${totalIn} of ${totalReg}.`
+      );
+
+      if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        void confetti({
+          particleCount: 40,
+          spread: 55,
+          origin: { y: 0.65 },
+          colors: ['#10B981', '#D4AF37', '#F4F1EA'],
+        });
+      }
+
+      initializePassControls(updatedGuest);
+      onCheckInUpdated?.();
+    } catch (err) {
+      console.error('Check-in confirmation failed:', err);
+      alert(err instanceof Error ? err.message : 'Could not confirm entry.');
+    } finally {
+      setUpdatingCheckIn(false);
+    }
+  };
+
+  const handleResetCheckIn = async (pass: GuestPass) => {
     if (!isAdmin) return;
     setUpdatingCheckIn(true);
     try {
-      await setGuestCheckInAsAdmin(pass.passId, targetState);
-      const refreshed = await getPassById(pass.passId);
+      const resetGuest = await setGuestCheckInAsAdmin(pass.passId, false, { reset: true });
+      initializePassControls(resetGuest);
       setResult({
         kind: 'verified',
-        pass: refreshed || { ...pass, checkedIn: targetState },
-        alreadyCheckedIn: false,
-        justConfirmedNow: targetState,
+        pass: resetGuest,
+        justConfirmedNow: false,
       });
       onCheckInUpdated?.();
     } catch (err) {
-      console.error('Manual check-in toggle failed:', err);
+      console.error('Reset check-in failed:', err);
     } finally {
       setUpdatingCheckIn(false);
     }
@@ -285,8 +346,8 @@ export function GateScannerView({
             QR Code Confirmation Scanner
           </h1>
           <p className="text-sm font-medium text-[#D6DBE8] leading-relaxed">
-            Scan any guest&apos;s QR code with your camera or upload their pass image to instantly
-            verify their name, employee details, accompanying members, and kids at the gate.
+            Scan any guest&apos;s QR code to verify their pass, record partial arrivals (e.g. 2 of
+            6 arriving now), or log extra guests at the gate.
           </p>
         </div>
 
@@ -308,20 +369,6 @@ export function GateScannerView({
               </>
             )}
           </button>
-
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={() => setAutoCheckIn((v) => !v)}
-              className={`px-3.5 py-2.5 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 ${
-                autoCheckIn
-                  ? 'bg-[#D4AF37]/15 border-[#D4AF37] text-[#D4AF37]'
-                  : 'border-white/15 text-[#A09B90] hover:text-[#F4F1EA]'
-              }`}
-            >
-              {autoCheckIn ? 'Auto Check-In: On' : 'Auto Check-In: Off'}
-            </button>
-          )}
         </div>
       </div>
 
@@ -330,11 +377,11 @@ export function GateScannerView({
         <div className="bg-[#0C122B]/84 backdrop-blur-md border border-[#D4AF37]/25 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1">
             <p className="text-sm font-semibold text-white">
-              Admin Sign-In Needed to Record Check-Ins
+              Admin Sign-In Needed to Record Gate Entry Counts
             </p>
             <p className="text-xs text-[#D6DBE8]">
-              You can verify any QR pass right now. Sign in on the Admin page to record checked-in
-              entry timestamps.
+              You can scan and verify any QR pass right now. Sign in on the Admin page to record
+              arriving guest counts.
             </p>
           </div>
           <button
@@ -352,7 +399,6 @@ export function GateScannerView({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Left: Scanner Controls */}
         <div className="lg:col-span-6 bg-[#0C122B]/78 backdrop-blur-md border border-[#D4AF37]/20 rounded-lg p-6 space-y-6">
-          {/* Camera Preview Box */}
           <div className="space-y-3">
             <div className="relative w-full min-h-[280px] bg-[#0B0C10] border border-white/10 rounded-lg overflow-hidden flex items-center justify-center">
               <div id="qr-reader-region" className="w-full" />
@@ -451,8 +497,8 @@ export function GateScannerView({
                 Scan a Guest Pass to Confirm Entry
               </h2>
               <p className="text-sm text-[#A09B90] max-w-sm leading-relaxed">
-                When a guest&apos;s QR code is scanned, their verified details, employee code,
-                attending members, and kids count appear here immediately.
+                Scan any guest&apos;s QR code to select how many guests are entering now (partial
+                group or extra guests) and save the exact record.
               </p>
             </div>
           )}
@@ -464,140 +510,284 @@ export function GateScannerView({
             </div>
           )}
 
-          {result.kind === 'verified' && (
-            <div
-              className={`rounded-lg border p-6 sm:p-8 space-y-6 ${
-                result.alreadyCheckedIn
-                  ? 'bg-[#181510] border-amber-500/45'
-                  : 'bg-[#0F1A15] border-emerald-500/45'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-4 border-b border-white/10 pb-5">
-                <div className="flex items-start gap-3">
-                  {result.alreadyCheckedIn ? (
-                    <AlertTriangle
-                      className="w-7 h-7 text-amber-400 shrink-0 mt-0.5"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <CheckCircle2
-                      className="w-7 h-7 text-emerald-400 shrink-0 mt-0.5"
-                      aria-hidden="true"
-                    />
-                  )}
-                  <div className="space-y-1">
-                    <p
-                      className={`text-sm font-semibold ${
-                        result.alreadyCheckedIn ? 'text-amber-300' : 'text-emerald-400'
-                      }`}
-                    >
-                      {result.alreadyCheckedIn
-                        ? 'Already Checked In — Duplicate Scan'
-                        : 'Yes, Confirmed! — Verified Guest'}
+          {result.kind === 'verified' && (() => {
+            const pass = result.pass;
+            const totalRegistered = (pass.memberCount || 1) + (pass.kidsCount ?? 0);
+            const alreadyEntered = pass.checkedInCount ?? (pass.checkedIn ? totalRegistered : 0);
+            const remainingCount = Math.max(0, totalRegistered - alreadyEntered);
+            const projectedTotal = alreadyEntered + enteringNow;
+            const projectedExtra = Math.max(0, projectedTotal - totalRegistered);
+            const projectedAbsent = Math.max(0, totalRegistered - projectedTotal);
+
+            const allPassNames = [
+              pass.guestName,
+              ...(pass.memberNames || []),
+              ...(pass.kidNames || []),
+            ].filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx);
+            const alreadyCheckedNames = new Set(pass.checkedInNames || []);
+
+            return (
+              <div
+                className={`rounded-lg border p-6 sm:p-8 space-y-6 ${
+                  alreadyEntered >= totalRegistered
+                    ? 'bg-[#181510] border-amber-500/45'
+                    : 'bg-[#0F1A15] border-emerald-500/45'
+                }`}
+              >
+                {/* Top Status Header */}
+                <div className="flex items-start justify-between gap-4 border-b border-white/10 pb-5">
+                  <div className="flex items-start gap-3">
+                    {alreadyEntered >= totalRegistered ? (
+                      <AlertTriangle
+                        className="w-7 h-7 text-amber-400 shrink-0 mt-0.5"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <CheckCircle2
+                        className="w-7 h-7 text-emerald-400 shrink-0 mt-0.5"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <div className="space-y-1">
+                      <p
+                        className={`text-sm font-semibold ${
+                          alreadyEntered >= totalRegistered ? 'text-amber-300' : 'text-emerald-400'
+                        }`}
+                      >
+                        {result.justConfirmedNow
+                          ? `Entry Recorded! (${alreadyEntered} of ${totalRegistered} Checked In)`
+                          : alreadyEntered > 0 && remainingCount > 0
+                            ? `Partial Entry Active · ${alreadyEntered} Entered, ${remainingCount} Remaining`
+                            : alreadyEntered >= totalRegistered
+                              ? `All ${totalRegistered} Registered Guests Entered (Can Still Add Extra)`
+                              : 'Verified Guest Pass — Ready for Gate Entry'}
+                      </p>
+                      <h2 className="font-display text-3xl sm:text-4xl font-semibold text-[#F4F1EA]">
+                        {pass.guestName}
+                      </h2>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Guest & Count Summary Grid */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 text-sm bg-black/25 p-4 rounded-lg border border-white/10">
+                  <div>
+                    <p className="text-xs text-[#A09B90]">Registered Total</p>
+                    <p className="font-mono text-xl font-bold text-[#D4AF37] tabular-nums mt-0.5">
+                      {totalRegistered}{' '}
+                      <span className="text-xs font-sans font-normal text-[#C8C3B8]">
+                        ({pass.memberCount}A + {pass.kidsCount ?? 0}K)
+                      </span>
                     </p>
-                    <h2 className="font-display text-4xl sm:text-5xl font-semibold text-[#F4F1EA]">
-                      {result.pass.guestName}
-                    </h2>
+                  </div>
+                  <div>
+                    <p className="text-xs text-[#A09B90]">Already Entered</p>
+                    <p className="font-mono text-xl font-bold text-emerald-400 tabular-nums mt-0.5">
+                      {alreadyEntered}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-[#A09B90]">Remaining / Extra</p>
+                    <p className="font-mono text-xl font-bold text-[#F4F1EA] tabular-nums mt-0.5">
+                      {alreadyEntered <= totalRegistered ? (
+                        <span>{remainingCount} Left</span>
+                      ) : (
+                        <span className="text-amber-300">
+                          +{alreadyEntered - totalRegistered} Extra
+                        </span>
+                      )}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Interactive Entry Count Selector (For Partial or Extra Guests) */}
+                {isAdmin && (
+                  <div className="bg-[#0B0C10]/80 border border-[#D4AF37]/35 rounded-lg p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <p className="text-sm font-semibold text-[#F4F1EA] flex items-center gap-2">
+                          <Users className="w-4 h-4 text-[#D4AF37]" />
+                          <span>How Many Guests Entering Now?</span>
+                        </p>
+                        <p className="text-xs text-[#A09B90] mt-0.5">
+                          Adjust count if fewer guests arrived (e.g. 2 of 6) or extra guests came
+                          along.
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEnteringNow((c) => Math.max(1, c - 1))}
+                          className="w-9 h-9 rounded bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors"
+                          aria-label="Decrease entering count"
+                        >
+                          <Minus className="w-4 h-4" />
+                        </button>
+                        <input
+                          type="number"
+                          min={1}
+                          max={30}
+                          value={enteringNow}
+                          onChange={(e) =>
+                            setEnteringNow(Math.max(1, Math.min(30, Number(e.target.value) || 1)))
+                          }
+                          className="w-16 h-9 text-center font-mono text-lg font-bold bg-[#070B1C] border border-[#D4AF37]/50 rounded text-[#F4F1EA]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setEnteringNow((c) => Math.min(30, c + 1))}
+                          className="w-9 h-9 rounded bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors"
+                          aria-label="Increase entering count"
+                        >
+                          <Plus className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Quick Preset Pills */}
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="text-[#A09B90]">Quick Select:</span>
+                      {[1, 2, 3, 4, remainingCount > 0 ? remainingCount : null]
+                        .filter((v, i, a): v is number => v !== null && a.indexOf(v) === i)
+                        .map((num) => (
+                          <button
+                            key={num}
+                            type="button"
+                            onClick={() => setEnteringNow(num)}
+                            className={`px-2.5 py-1 rounded font-mono border transition-colors ${
+                              enteringNow === num
+                                ? 'bg-[#D4AF37] text-[#0B0C10] border-[#D4AF37] font-semibold'
+                                : 'border-white/15 text-[#C8C3B8] hover:bg-white/10'
+                            }`}
+                          >
+                            {num === remainingCount && remainingCount > 1
+                              ? `All Remaining (${num})`
+                              : `+${num}`}
+                          </button>
+                        ))}
+                    </div>
+
+                    {/* Live Impact Preview Banner */}
+                    {projectedExtra > 0 ? (
+                      <div className="flex items-center gap-2 text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded px-3 py-2">
+                        <UserPlus className="w-4 h-4 shrink-0" />
+                        <span>
+                          Recording <strong>{projectedExtra} Extra Guest(s)</strong> above the{' '}
+                          {totalRegistered} registered limit (Total: {projectedTotal}).
+                        </span>
+                      </div>
+                    ) : projectedAbsent > 0 ? (
+                      <div className="text-xs text-sky-300 bg-sky-500/10 border border-sky-500/30 rounded px-3 py-2">
+                        Partial Entry: <strong>{projectedTotal}</strong> of {totalRegistered}{' '}
+                        entered · <strong>{projectedAbsent}</strong> will remain pending/absent.
+                      </div>
+                    ) : (
+                      <div className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded px-3 py-2">
+                        Full Group Entry: All <strong>{totalRegistered}</strong> registered guests
+                        will be marked completed.
+                      </div>
+                    )}
+
+                    {/* Optional Member Name Checkboxes */}
+                    {allPassNames.length > 0 && (
+                      <div className="border-t border-white/10 pt-3 space-y-2">
+                        <p className="text-xs text-[#A09B90]">
+                          Tick Arriving Names (Optional — auto-updates count):
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {allPassNames.map((name) => {
+                            const doneBefore = alreadyCheckedNames.has(name);
+                            const isChecked = doneBefore || selectedNames.includes(name);
+                            return (
+                              <button
+                                key={name}
+                                type="button"
+                                disabled={doneBefore}
+                                onClick={() => toggleNameSelection(name)}
+                                className={`px-2.5 py-1 rounded text-xs border transition-colors ${
+                                  doneBefore
+                                    ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300 opacity-75 cursor-default'
+                                    : isChecked
+                                      ? 'bg-[#D4AF37]/20 border-[#D4AF37] text-[#F6E29C]'
+                                      : 'border-white/15 text-[#C8C3B8] hover:bg-white/5'
+                                }`}
+                              >
+                                {isChecked ? '✓ ' : '+ '}
+                                {name}
+                                {doneBefore ? ' (In)' : ''}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={updatingCheckIn}
+                      onClick={() => handleConfirmEntry(pass)}
+                      className="w-full py-3 text-sm font-semibold bg-emerald-500 text-[#0B0C10] rounded hover:bg-emerald-400 transition-colors"
+                    >
+                      {updatingCheckIn
+                        ? 'Saving Entry...'
+                        : `Confirm Entry for ${enteringNow} ${enteringNow === 1 ? 'Guest' : 'Guests'}`}
+                    </button>
+                  </div>
+                )}
+
+                {/* Employee / Pass Details */}
+                <div className="grid grid-cols-2 gap-4 text-xs border-t border-white/10 pt-4">
+                  <div>
+                    <p className="text-[#A09B90]">Emp Code &amp; Department</p>
+                    <p className="text-sm font-medium text-[#F4F1EA] mt-0.5">
+                      {pass.empCode || '—'}
+                      {pass.department ? ` · ${pass.department}` : ''}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[#A09B90]">Pass ID</p>
+                    <p className="font-mono text-sm text-[#F4F1EA] mt-0.5">{pass.passId}</p>
+                  </div>
+                </div>
+
+                {/* Footer Actions */}
+                <div className="border-t border-white/10 pt-4 flex flex-wrap items-center justify-between gap-4">
+                  <div className="text-xs text-[#A09B90]">
+                    {pass.checkedIn ? (
+                      <span className="text-emerald-400 font-medium">
+                        Last Entry: {formatTimestamp(pass.lastCheckinAt || pass.checkedInAt)}
+                      </span>
+                    ) : (
+                      <span>Not checked in yet</span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    {isAdmin && alreadyEntered > 0 && (
+                      <button
+                        type="button"
+                        disabled={updatingCheckIn}
+                        onClick={() => handleResetCheckIn(pass)}
+                        className="px-3 py-2 text-xs font-medium text-red-300 border border-red-500/30 rounded hover:bg-red-500/10 transition-colors whitespace-nowrap"
+                      >
+                        Reset Entry
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setResult({ kind: 'idle' })}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#C8C3B8] border border-white/15 rounded hover:bg-white/5 transition-colors whitespace-nowrap"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Next Scan</span>
+                    </button>
                   </div>
                 </div>
               </div>
-
-              <div className="grid grid-cols-2 gap-5 text-sm">
-                <div>
-                  <p className="text-xs text-[#A09B90]">Emp Code &amp; Department</p>
-                  <p className="text-base font-medium text-[#F4F1EA] mt-0.5">
-                    {result.pass.empCode || '—'}
-                    {result.pass.department ? ` · ${result.pass.department}` : ''}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-xs text-[#A09B90]">Attendees</p>
-                  <p className="font-mono text-lg font-semibold text-[#D4AF37] tabular-nums mt-0.5">
-                    {result.pass.memberCount}{' '}
-                    {result.pass.memberCount === 1 ? 'Adult' : 'Adults'}
-                    {(result.pass.kidsCount ?? 0) > 0
-                      ? ` · ${result.pass.kidsCount} ${result.pass.kidsCount === 1 ? 'Kid' : 'Kids'}`
-                      : ''}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-xs text-[#A09B90]">Pass ID</p>
-                  <p className="font-mono text-sm text-[#F4F1EA] mt-0.5">{result.pass.passId}</p>
-                </div>
-                <div>
-                  <p className="text-xs text-[#A09B90]">Total Headcount</p>
-                  <p className="font-mono text-sm text-[#F4F1EA] tabular-nums mt-0.5">
-                    {result.pass.memberCount + (result.pass.kidsCount ?? 0)} Total
-                  </p>
-                </div>
-              </div>
-
-              {((result.pass.memberNames && result.pass.memberNames.length > 0) ||
-                (result.pass.kidNames && result.pass.kidNames.length > 0)) && (
-                <div className="border-t border-white/10 pt-4 space-y-2 text-sm">
-                  {result.pass.memberNames && result.pass.memberNames.length > 0 && (
-                    <div>
-                      <p className="text-xs text-[#A09B90]">Accompanying Member Names</p>
-                      <p className="text-[#F4F1EA] mt-0.5">
-                        {result.pass.memberNames.join(', ')}
-                      </p>
-                    </div>
-                  )}
-                  {result.pass.kidNames && result.pass.kidNames.length > 0 && (
-                    <div>
-                      <p className="text-xs text-[#A09B90]">Kid Names</p>
-                      <p className="text-[#F4F1EA] mt-0.5">{result.pass.kidNames.join(', ')}</p>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <div className="border-t border-white/10 pt-5 flex flex-wrap items-center justify-between gap-4">
-                <div className="text-xs text-[#A09B90]">
-                  {result.pass.checkedIn ? (
-                    <span className="text-emerald-400 font-medium">
-                      Gate Entry Confirmed · {formatTimestamp(result.pass.checkedInAt)}
-                    </span>
-                  ) : (
-                    <span>Verified on list · Not marked checked-in yet</span>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-3">
-                  {isAdmin && !result.pass.checkedIn && (
-                    <button
-                      type="button"
-                      disabled={updatingCheckIn}
-                      onClick={() => handleToggleCheckIn(result.pass, true)}
-                      className="px-4 py-2.5 text-sm font-semibold bg-emerald-500 text-[#0B0C10] rounded hover:bg-emerald-400 transition-colors whitespace-nowrap"
-                    >
-                      {updatingCheckIn ? 'Confirming...' : 'Confirm Gate Entry'}
-                    </button>
-                  )}
-
-                  {isAdmin && result.pass.checkedIn && (
-                    <button
-                      type="button"
-                      disabled={updatingCheckIn}
-                      onClick={() => handleToggleCheckIn(result.pass, false)}
-                      className="px-3.5 py-2 text-xs font-medium text-[#C8C3B8] border border-white/15 rounded hover:bg-white/5 transition-colors whitespace-nowrap"
-                    >
-                      Undo Check-In
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => setResult({ kind: 'idle' })}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#C8C3B8] border border-white/15 rounded hover:bg-white/5 transition-colors whitespace-nowrap"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Next Scan</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {result.kind === 'not_found' && (
             <div className="bg-[#1C1113] border border-red-500/45 rounded-lg p-6 sm:p-8 space-y-4">
@@ -613,8 +803,9 @@ export function GateScannerView({
                 </div>
               </div>
               <p className="text-sm text-[#C8C3B8] leading-relaxed">
-                No invitation pass matches <span className="font-mono text-[#F4F1EA]">{result.rawCode}</span>.
-                Ask the guest to register via the invitation link to generate a valid QR Pass.
+                No invitation pass matches{' '}
+                <span className="font-mono text-[#F4F1EA]">{result.rawCode}</span>. Ask the guest to
+                register via the invitation link to generate a valid QR Pass.
               </p>
               <button
                 type="button"
@@ -636,7 +827,9 @@ export function GateScannerView({
           {/* Recent Scans Log */}
           {recentScans.length > 0 && (
             <div className="bg-[#0C122B]/78 backdrop-blur-md border border-[#D4AF37]/20 rounded-lg p-5 space-y-3">
-              <h3 className="text-xs font-semibold text-[#A09B90]">Recent Gate Scans (This Session)</h3>
+              <h3 className="text-xs font-semibold text-[#A09B90]">
+                Recent Gate Entries (This Session)
+              </h3>
               <div className="divide-y divide-white/8">
                 {recentScans.map((scan) => (
                   <div
@@ -644,10 +837,13 @@ export function GateScannerView({
                     className="py-2.5 flex items-center justify-between gap-4 text-sm"
                   >
                     <div className="min-w-0">
-                      <p className="font-medium text-[#F4F1EA] truncate">{scan.familyName}</p>
+                      <p className="font-medium text-[#F4F1EA] truncate">{scan.guestName}</p>
                       <p className="text-xs text-[#A09B90] truncate">
-                        {scan.guestName} · {scan.memberCount}{' '}
-                        {scan.memberCount === 1 ? 'Member' : 'Members'} · {scan.passId}
+                        {scan.passId} · Entered:{' '}
+                        <span className="text-emerald-400 font-semibold">
+                          {scan.entered}/{scan.registered}
+                        </span>
+                        {scan.extra > 0 ? ` (+${scan.extra} Extra)` : ''}
                       </p>
                     </div>
                     <span className="font-mono text-xs text-[#A09B90] tabular-nums shrink-0">
