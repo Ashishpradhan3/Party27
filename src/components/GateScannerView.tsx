@@ -70,6 +70,9 @@ export function GateScannerView({
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const lastScannedRef = useRef<{ code: string; at: number }>({ code: '', at: 0 });
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const resultPanelRef = useRef<HTMLDivElement | null>(null);
+
+  const isFocusMode = result.kind !== 'idle';
 
   const speakConfirmation = useCallback(
     (text: string) => {
@@ -108,6 +111,12 @@ export function GateScannerView({
       void stopCamera();
     };
   }, [stopCamera]);
+
+  useEffect(() => {
+    if (isFocusMode && resultPanelRef.current) {
+      resultPanelRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [isFocusMode]);
 
   const initializePassControls = (pass: GuestPass) => {
     const totalReg = (pass.memberCount || 1) + (pass.kidsCount ?? 0);
@@ -336,52 +345,59 @@ export function GateScannerView({
     }
   };
 
-  return (
-    <div className="max-w-6xl mx-auto px-6 py-12 space-y-10">
-      {/* Header */}
-      <div className="bg-[#060A1C]/82 backdrop-blur-md border border-[#D4AF37]/25 rounded-xl p-6 flex flex-wrap items-end justify-between gap-6">
-        <div className="space-y-2 max-w-2xl">
-          <p className="text-xs font-semibold text-[#F6E29C]">Party Gate Verification</p>
-          <h1 className="font-display text-3xl sm:text-5xl font-bold text-white">
-            QR Code Confirmation Scanner
-          </h1>
-          <p className="text-sm font-medium text-[#D6DBE8] leading-relaxed">
-            Scan any guest&apos;s QR code to verify their pass, record partial arrivals (e.g. 2 of
-            6 arriving now), or log extra guests at the gate.
-          </p>
-        </div>
+  const handleNextScan = () => {
+    setResult({ kind: 'idle' });
+    setManualCode('');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            onClick={() => setVoiceEnabled((v) => !v)}
-            className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium text-[#F4F1EA] border border-white/15 rounded hover:bg-white/5 transition-colors whitespace-nowrap shrink-0"
-          >
-            {voiceEnabled ? (
-              <>
-                <Volume2 className="w-4 h-4 text-[#D4AF37]" aria-hidden="true" />
-                <span>Voice Confirmation On</span>
-              </>
-            ) : (
-              <>
-                <VolumeX className="w-4 h-4 text-[#A09B90]" aria-hidden="true" />
-                <span>Voice Muted</span>
-              </>
-            )}
-          </button>
+  return (
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-10 space-y-6">
+      {/* Top Header — Automatically hides when a QR pass is scanned so entry recorder stays on top */}
+      {!isFocusMode && (
+        <div className="bg-[#060A1C]/82 backdrop-blur-md border border-[#D4AF37]/25 rounded-xl p-5 sm:p-6 flex flex-wrap items-end justify-between gap-4">
+          <div className="space-y-1.5 max-w-2xl">
+            <p className="text-xs font-semibold text-[#F6E29C]">Party Gate Verification</p>
+            <h1 className="font-display text-3xl sm:text-5xl font-bold text-white">
+              QR Code Confirmation Scanner
+            </h1>
+            <p className="text-sm font-medium text-[#D6DBE8] leading-relaxed">
+              Scan any guest&apos;s QR code to verify their pass, record partial arrivals (e.g. 2
+              of 6 arriving now), or log extra guests at the gate.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setVoiceEnabled((v) => !v)}
+              className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium text-[#F4F1EA] border border-white/15 rounded hover:bg-white/5 transition-colors whitespace-nowrap shrink-0"
+            >
+              {voiceEnabled ? (
+                <>
+                  <Volume2 className="w-4 h-4 text-[#D4AF37]" aria-hidden="true" />
+                  <span>Voice Confirmation On</span>
+                </>
+              ) : (
+                <>
+                  <VolumeX className="w-4 h-4 text-[#A09B90]" aria-hidden="true" />
+                  <span>Voice Muted</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Admin Login Notice when not signed in */}
       {!isAdmin && (
-        <div className="bg-[#0C122B]/84 backdrop-blur-md border border-[#D4AF37]/25 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="bg-[#0C122B]/84 backdrop-blur-md border border-[#D4AF37]/25 rounded-xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1">
             <p className="text-sm font-semibold text-white">
               Admin Sign-In Needed to Record Gate Entry Counts
             </p>
             <p className="text-xs text-[#D6DBE8]">
-              You can scan and verify any QR pass right now. Sign in on the Admin page to record
-              arriving guest counts.
+              Sign in on the Admin page to record arriving guest counts.
             </p>
           </div>
           <button
@@ -395,12 +411,48 @@ export function GateScannerView({
         </div>
       )}
 
+      {/* Compact Sticky Bar when a QR is active (Only Scan Next + Voice toggle) */}
+      {isFocusMode && (
+        <div className="bg-[#060A1C]/90 backdrop-blur-md border border-[#D4AF37]/35 rounded-xl px-4 py-3 flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={handleNextScan}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold bg-[#D4AF37] text-[#0B0C10] rounded hover:bg-[#E5C558] transition-colors"
+          >
+            <Camera className="w-4 h-4" />
+            <span>Scan Next QR</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setVoiceEnabled((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#F4F1EA] border border-white/15 rounded hover:bg-white/5 transition-colors"
+          >
+            {voiceEnabled ? (
+              <>
+                <Volume2 className="w-3.5 h-3.5 text-[#D4AF37]" />
+                <span>Voice On</span>
+              </>
+            ) : (
+              <>
+                <VolumeX className="w-3.5 h-3.5 text-[#A09B90]" />
+                <span>Muted</span>
+              </>
+            )}
+          </button>
+        </div>
+      )}
+
       {/* Main 2-Column Scanner & Confirmation Workspace */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        {/* Left: Scanner Controls */}
-        <div className="lg:col-span-6 bg-[#0C122B]/78 backdrop-blur-md border border-[#D4AF37]/20 rounded-lg p-6 space-y-6">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8 items-start">
+        {/* Left: Scanner Controls (Auto-hides on mobile when a pass is scanned, stays on desktop) */}
+        <div
+          className={`lg:col-span-6 bg-[#0C122B]/78 backdrop-blur-md border border-[#D4AF37]/20 rounded-lg p-5 sm:p-6 space-y-5 ${
+            isFocusMode ? 'hidden lg:block' : 'block'
+          }`}
+        >
           <div className="space-y-3">
-            <div className="relative w-full min-h-[280px] bg-[#0B0C10] border border-white/10 rounded-lg overflow-hidden flex items-center justify-center">
+            <div className="relative w-full min-h-[260px] bg-[#0B0C10] border border-white/10 rounded-lg overflow-hidden flex items-center justify-center">
               <div id="qr-reader-region" className="w-full" />
               <div id="qr-file-temp-region" className="hidden" />
               {!cameraActive && (
@@ -460,7 +512,7 @@ export function GateScannerView({
           </div>
 
           {/* Manual Pass Code Entry */}
-          <div className="border-t border-white/10 pt-5 space-y-3">
+          <div className="border-t border-white/10 pt-4 space-y-2.5">
             <label
               htmlFor="manualPassCode"
               className="block text-xs font-medium text-[#D7D2C8]"
@@ -489,11 +541,11 @@ export function GateScannerView({
         </div>
 
         {/* Right: Gate Confirmation Result Panel */}
-        <div className="lg:col-span-6 space-y-6">
+        <div ref={resultPanelRef} className="lg:col-span-6 space-y-6 scroll-mt-4">
           {result.kind === 'idle' && (
-            <div className="bg-[#0C122B]/78 backdrop-blur-md border border-[#D4AF37]/20 rounded-lg p-8 text-center space-y-3 min-h-[340px] flex flex-col items-center justify-center">
+            <div className="bg-[#0C122B]/78 backdrop-blur-md border border-[#D4AF37]/20 rounded-lg p-8 text-center space-y-3 min-h-[260px] flex flex-col items-center justify-center">
               <p className="text-xs font-medium text-[#D4AF37]">Awaiting Scan</p>
-              <h2 className="font-display text-3xl font-semibold text-[#F4F1EA]">
+              <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#F4F1EA]">
                 Scan a Guest Pass to Confirm Entry
               </h2>
               <p className="text-sm text-[#A09B90] max-w-sm leading-relaxed">
@@ -504,7 +556,7 @@ export function GateScannerView({
           )}
 
           {result.kind === 'loading' && (
-            <div className="bg-[#0C122B]/78 backdrop-blur-md border border-[#D4AF37]/20 rounded-lg p-8 text-center space-y-3 min-h-[340px] flex flex-col items-center justify-center">
+            <div className="bg-[#0C122B]/78 backdrop-blur-md border border-[#D4AF37]/20 rounded-lg p-8 text-center space-y-3 min-h-[260px] flex flex-col items-center justify-center">
               <p className="font-mono text-sm text-[#D4AF37]">{result.rawCode}</p>
               <p className="text-sm text-[#A09B90]">Checking guest registry...</p>
             </div>
@@ -528,29 +580,29 @@ export function GateScannerView({
 
             return (
               <div
-                className={`rounded-lg border p-6 sm:p-8 space-y-6 ${
+                className={`rounded-lg border p-5 sm:p-7 space-y-5 ${
                   alreadyEntered >= totalRegistered
                     ? 'bg-[#181510] border-amber-500/45'
                     : 'bg-[#0F1A15] border-emerald-500/45'
                 }`}
               >
                 {/* Top Status Header */}
-                <div className="flex items-start justify-between gap-4 border-b border-white/10 pb-5">
+                <div className="flex items-start justify-between gap-4 border-b border-white/10 pb-4">
                   <div className="flex items-start gap-3">
                     {alreadyEntered >= totalRegistered ? (
                       <AlertTriangle
-                        className="w-7 h-7 text-amber-400 shrink-0 mt-0.5"
+                        className="w-6 h-6 text-amber-400 shrink-0 mt-0.5"
                         aria-hidden="true"
                       />
                     ) : (
                       <CheckCircle2
-                        className="w-7 h-7 text-emerald-400 shrink-0 mt-0.5"
+                        className="w-6 h-6 text-emerald-400 shrink-0 mt-0.5"
                         aria-hidden="true"
                       />
                     )}
-                    <div className="space-y-1">
+                    <div className="space-y-0.5">
                       <p
-                        className={`text-sm font-semibold ${
+                        className={`text-xs sm:text-sm font-semibold ${
                           alreadyEntered >= totalRegistered ? 'text-amber-300' : 'text-emerald-400'
                         }`}
                       >
@@ -570,25 +622,25 @@ export function GateScannerView({
                 </div>
 
                 {/* Guest & Count Summary Grid */}
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 text-sm bg-black/25 p-4 rounded-lg border border-white/10">
+                <div className="grid grid-cols-3 gap-3 text-sm bg-black/25 p-3.5 rounded-lg border border-white/10">
                   <div>
-                    <p className="text-xs text-[#A09B90]">Registered Total</p>
-                    <p className="font-mono text-xl font-bold text-[#D4AF37] tabular-nums mt-0.5">
+                    <p className="text-[11px] text-[#A09B90]">Registered</p>
+                    <p className="font-mono text-lg sm:text-xl font-bold text-[#D4AF37] tabular-nums mt-0.5">
                       {totalRegistered}{' '}
-                      <span className="text-xs font-sans font-normal text-[#C8C3B8]">
-                        ({pass.memberCount}A + {pass.kidsCount ?? 0}K)
+                      <span className="text-[11px] font-sans font-normal text-[#C8C3B8]">
+                        ({pass.memberCount}A+{pass.kidsCount ?? 0}K)
                       </span>
                     </p>
                   </div>
                   <div>
-                    <p className="text-xs text-[#A09B90]">Already Entered</p>
-                    <p className="font-mono text-xl font-bold text-emerald-400 tabular-nums mt-0.5">
+                    <p className="text-[11px] text-[#A09B90]">Entered</p>
+                    <p className="font-mono text-lg sm:text-xl font-bold text-emerald-400 tabular-nums mt-0.5">
                       {alreadyEntered}
                     </p>
                   </div>
                   <div>
-                    <p className="text-xs text-[#A09B90]">Remaining / Extra</p>
-                    <p className="font-mono text-xl font-bold text-[#F4F1EA] tabular-nums mt-0.5">
+                    <p className="text-[11px] text-[#A09B90]">Status</p>
+                    <p className="font-mono text-lg sm:text-xl font-bold text-[#F4F1EA] tabular-nums mt-0.5">
                       {alreadyEntered <= totalRegistered ? (
                         <span>{remainingCount} Left</span>
                       ) : (
@@ -602,7 +654,7 @@ export function GateScannerView({
 
                 {/* Interactive Entry Count Selector (For Partial or Extra Guests) */}
                 {isAdmin && (
-                  <div className="bg-[#0B0C10]/80 border border-[#D4AF37]/35 rounded-lg p-5 space-y-4">
+                  <div className="bg-[#0B0C10]/85 border border-[#D4AF37]/35 rounded-lg p-4 sm:p-5 space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div>
                         <p className="text-sm font-semibold text-[#F4F1EA] flex items-center gap-2">
@@ -610,8 +662,7 @@ export function GateScannerView({
                           <span>How Many Guests Entering Now?</span>
                         </p>
                         <p className="text-xs text-[#A09B90] mt-0.5">
-                          Adjust count if fewer guests arrived (e.g. 2 of 6) or extra guests came
-                          along.
+                          Adjust count for partial or extra guests.
                         </p>
                       </div>
 
@@ -647,7 +698,7 @@ export function GateScannerView({
 
                     {/* Quick Preset Pills */}
                     <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="text-[#A09B90]">Quick Select:</span>
+                      <span className="text-[#A09B90]">Quick:</span>
                       {[1, 2, 3, 4, remainingCount > 0 ? remainingCount : null]
                         .filter((v, i, a): v is number => v !== null && a.indexOf(v) === i)
                         .map((num) => (
@@ -662,7 +713,7 @@ export function GateScannerView({
                             }`}
                           >
                             {num === remainingCount && remainingCount > 1
-                              ? `All Remaining (${num})`
+                              ? `All (${num})`
                               : `+${num}`}
                           </button>
                         ))}
@@ -673,19 +724,19 @@ export function GateScannerView({
                       <div className="flex items-center gap-2 text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded px-3 py-2">
                         <UserPlus className="w-4 h-4 shrink-0" />
                         <span>
-                          Recording <strong>{projectedExtra} Extra Guest(s)</strong> above the{' '}
-                          {totalRegistered} registered limit (Total: {projectedTotal}).
+                          Recording <strong>{projectedExtra} Extra Guest(s)</strong> above{' '}
+                          {totalRegistered} registered (Total: {projectedTotal}).
                         </span>
                       </div>
                     ) : projectedAbsent > 0 ? (
                       <div className="text-xs text-sky-300 bg-sky-500/10 border border-sky-500/30 rounded px-3 py-2">
                         Partial Entry: <strong>{projectedTotal}</strong> of {totalRegistered}{' '}
-                        entered · <strong>{projectedAbsent}</strong> will remain pending/absent.
+                        entered · <strong>{projectedAbsent}</strong> pending.
                       </div>
                     ) : (
                       <div className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded px-3 py-2">
-                        Full Group Entry: All <strong>{totalRegistered}</strong> registered guests
-                        will be marked completed.
+                        Full Group Entry: All <strong>{totalRegistered}</strong> guests marked
+                        completed.
                       </div>
                     )}
 
@@ -693,7 +744,7 @@ export function GateScannerView({
                     {allPassNames.length > 0 && (
                       <div className="border-t border-white/10 pt-3 space-y-2">
                         <p className="text-xs text-[#A09B90]">
-                          Tick Arriving Names (Optional — auto-updates count):
+                          Tick Arriving Names (auto-updates count):
                         </p>
                         <div className="flex flex-wrap gap-2">
                           {allPassNames.map((name) => {
@@ -727,7 +778,7 @@ export function GateScannerView({
                       type="button"
                       disabled={updatingCheckIn}
                       onClick={() => handleConfirmEntry(pass)}
-                      className="w-full py-3 text-sm font-semibold bg-emerald-500 text-[#0B0C10] rounded hover:bg-emerald-400 transition-colors"
+                      className="w-full py-3.5 text-sm font-bold bg-emerald-500 text-[#0B0C10] rounded hover:bg-emerald-400 transition-colors"
                     >
                       {updatingCheckIn
                         ? 'Saving Entry...'
@@ -736,8 +787,31 @@ export function GateScannerView({
                   </div>
                 )}
 
+                {/* Accompanying Member & Kid Names (Always Visible Even Without Admin Login) */}
+                {((pass.memberNames && pass.memberNames.length > 0) ||
+                  (pass.kidNames && pass.kidNames.length > 0)) && (
+                  <div className="border-t border-white/10 pt-3 space-y-2 text-xs">
+                    {pass.memberNames && pass.memberNames.length > 0 && (
+                      <div>
+                        <p className="text-[#A09B90]">Accompanying Members</p>
+                        <p className="text-sm text-[#F4F1EA] mt-0.5">
+                          {pass.memberNames.join(', ')}
+                        </p>
+                      </div>
+                    )}
+                    {pass.kidNames && pass.kidNames.length > 0 && (
+                      <div>
+                        <p className="text-[#A09B90]">Kids</p>
+                        <p className="text-sm text-[#F4F1EA] mt-0.5">
+                          {pass.kidNames.join(', ')}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Employee / Pass Details */}
-                <div className="grid grid-cols-2 gap-4 text-xs border-t border-white/10 pt-4">
+                <div className="grid grid-cols-2 gap-4 text-xs border-t border-white/10 pt-3">
                   <div>
                     <p className="text-[#A09B90]">Emp Code &amp; Department</p>
                     <p className="text-sm font-medium text-[#F4F1EA] mt-0.5">
@@ -752,7 +826,7 @@ export function GateScannerView({
                 </div>
 
                 {/* Footer Actions */}
-                <div className="border-t border-white/10 pt-4 flex flex-wrap items-center justify-between gap-4">
+                <div className="border-t border-white/10 pt-3 flex flex-wrap items-center justify-between gap-3">
                   <div className="text-xs text-[#A09B90]">
                     {pass.checkedIn ? (
                       <span className="text-emerald-400 font-medium">
@@ -763,7 +837,7 @@ export function GateScannerView({
                     )}
                   </div>
 
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-2.5">
                     {isAdmin && alreadyEntered > 0 && (
                       <button
                         type="button"
@@ -777,8 +851,8 @@ export function GateScannerView({
 
                     <button
                       type="button"
-                      onClick={() => setResult({ kind: 'idle' })}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#C8C3B8] border border-white/15 rounded hover:bg-white/5 transition-colors whitespace-nowrap"
+                      onClick={handleNextScan}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold bg-[#D4AF37] text-[#0B0C10] rounded hover:bg-[#E5C558] transition-colors whitespace-nowrap"
                     >
                       <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>Next Scan</span>
@@ -790,14 +864,14 @@ export function GateScannerView({
           })()}
 
           {result.kind === 'not_found' && (
-            <div className="bg-[#1C1113] border border-red-500/45 rounded-lg p-6 sm:p-8 space-y-4">
+            <div className="bg-[#1C1113] border border-red-500/45 rounded-lg p-6 space-y-4">
               <div className="flex items-start gap-3">
                 <XCircle className="w-7 h-7 text-red-400 shrink-0 mt-0.5" aria-hidden="true" />
                 <div className="space-y-1">
                   <p className="text-sm font-semibold text-red-400">
                     Unverified Pass — Not Found
                   </p>
-                  <h2 className="font-display text-3xl font-semibold text-[#F4F1EA]">
+                  <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#F4F1EA]">
                     Guest Not Registered
                   </h2>
                 </div>
@@ -809,8 +883,8 @@ export function GateScannerView({
               </p>
               <button
                 type="button"
-                onClick={() => setResult({ kind: 'idle' })}
-                className="px-4 py-2.5 text-xs font-medium text-[#F4F1EA] border border-white/15 rounded hover:bg-white/5 transition-colors whitespace-nowrap"
+                onClick={handleNextScan}
+                className="px-4 py-2.5 text-xs font-bold bg-[#D4AF37] text-[#0B0C10] rounded hover:bg-[#E5C558] transition-colors whitespace-nowrap"
               >
                 Scan Another Pass
               </button>
@@ -821,6 +895,13 @@ export function GateScannerView({
             <div className="bg-[#1C1113] border border-red-500/45 rounded-lg p-6 space-y-3">
               <p className="text-sm font-semibold text-red-400">Scanner Error</p>
               <p className="text-sm text-[#C8C3B8]">{result.message}</p>
+              <button
+                type="button"
+                onClick={handleNextScan}
+                className="px-4 py-2 text-xs font-bold bg-[#D4AF37] text-[#0B0C10] rounded hover:bg-[#E5C558] transition-colors"
+              >
+                Try Again
+              </button>
             </div>
           )}
 
