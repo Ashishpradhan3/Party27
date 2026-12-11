@@ -37,7 +37,7 @@ interface HostDashboardViewProps {
   onRefreshAll: () => Promise<void>;
 }
 
-type FilterKey = 'all' | 'checked_in' | 'pending';
+type FilterKey = 'all' | 'checked_in' | 'partial' | 'over_limit' | 'pending';
 
 interface PendingConfirmAction {
   title: string;
@@ -58,11 +58,15 @@ const EXCEL_HEADERS = [
   'Member Names',
   'Kids',
   'Kid Names',
-  'Total Guests',
+  'Total Registered',
+  'Arrived Count',
+  'Absent / Pending',
+  'Extra Guests',
+  'Arrived Names',
   'Phone',
   'Note',
   'Gate Status',
-  'Checked-In Time',
+  'Last Checked-In Time',
   'Registered At',
 ];
 
@@ -76,10 +80,14 @@ const EXCEL_COL_WIDTHS = [
   { wch: 28 },
   { wch: 8 },
   { wch: 24 },
+  { wch: 15 },
   { wch: 13 },
+  { wch: 15 },
+  { wch: 12 },
+  { wch: 28 },
   { wch: 16 },
   { wch: 24 },
-  { wch: 14 },
+  { wch: 16 },
   { wch: 22 },
   { wch: 22 },
 ];
@@ -95,7 +103,6 @@ export function HostDashboardView({
   onLogout,
   onRefreshAll,
 }: HostDashboardViewProps) {
-  // Simple Admin ID & Password login / first-run setup state
   const [adminStatus, setAdminStatus] = useState<AdminStatusResponse | null>(null);
   const [loadingAdminStatus, setLoadingAdminStatus] = useState(true);
   const [inputAdminId, setInputAdminId] = useState('admin');
@@ -179,10 +186,24 @@ export function HostDashboardView({
     const totalAdults = guests.reduce((sum, g) => sum + (g.memberCount || 0), 0);
     const totalKids = guests.reduce((sum, g) => sum + (g.kidsCount || 0), 0);
     const totalHeadcount = totalAdults + totalKids;
-    const checkedInFamilies = guests.filter((g) => g.checkedIn).length;
-    const checkedInHeadcount = guests
-      .filter((g) => g.checkedIn)
-      .reduce((sum, g) => sum + (g.memberCount || 0) + (g.kidsCount || 0), 0);
+
+    let checkedInFamilies = 0;
+    let checkedInHeadcount = 0;
+    let absentHeadcount = 0;
+    let extraHeadcount = 0;
+
+    for (const g of guests) {
+      const reg = (g.memberCount || 0) + (g.kidsCount || 0);
+      const arrived = g.checkedInCount ?? (g.checkedIn ? reg : 0);
+      const extra = g.extraGuestsCount ?? Math.max(0, arrived - reg);
+      const absent = Math.max(0, reg - arrived);
+
+      if (arrived > 0) checkedInFamilies += 1;
+      checkedInHeadcount += arrived;
+      absentHeadcount += absent;
+      extraHeadcount += extra;
+    }
+
     return {
       totalFamilies,
       totalAdults,
@@ -190,16 +211,31 @@ export function HostDashboardView({
       totalHeadcount,
       checkedInFamilies,
       checkedInHeadcount,
-      pendingFamilies: totalFamilies - checkedInFamilies,
-      pendingHeadcount: totalHeadcount - checkedInHeadcount,
+      absentHeadcount,
+      extraHeadcount,
     };
   }, [guests]);
 
   const filteredGuests = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return guests.filter((g) => {
-      if (filter === 'checked_in' && !g.checkedIn) return false;
-      if (filter === 'pending' && g.checkedIn) return false;
+      const reg = (g.memberCount || 0) + (g.kidsCount || 0);
+      const arrived = g.checkedInCount ?? (g.checkedIn ? reg : 0);
+      const status =
+        g.checkinStatus ||
+        (arrived > reg
+          ? 'over_limit'
+          : arrived === reg && reg > 0
+            ? 'completed'
+            : arrived > 0
+              ? 'partial'
+              : 'pending');
+
+      if (filter === 'checked_in' && arrived === 0) return false;
+      if (filter === 'partial' && status !== 'partial') return false;
+      if (filter === 'over_limit' && status !== 'over_limit') return false;
+      if (filter === 'pending' && arrived > 0) return false;
+
       if (!q) return true;
       return (
         g.guestName.toLowerCase().includes(q) ||
@@ -234,7 +270,13 @@ export function HostDashboardView({
   const handleToggleGuestCheckIn = async (guest: GuestRecord) => {
     setBusyAction(guest.passId);
     try {
-      await setGuestCheckInAsAdmin(guest.passId, !guest.checkedIn);
+      const reg = (guest.memberCount || 1) + (guest.kidsCount ?? 0);
+      const arrived = guest.checkedInCount ?? (guest.checkedIn ? reg : 0);
+      if (arrived > 0) {
+        await setGuestCheckInAsAdmin(guest.passId, false, { reset: true });
+      } else {
+        await setGuestCheckInAsAdmin(guest.passId, true, { enteringCount: reg });
+      }
       await onRefreshAll();
     } catch (err) {
       setStatusMessage({
@@ -265,23 +307,42 @@ export function HostDashboardView({
 
   const handleExportExcel = () => {
     const buildRows = (records: GuestRecord[]) =>
-      records.map((g, idx) => [
-        idx + 1,
-        g.passId,
-        g.guestName,
-        g.empCode || '',
-        g.department || '',
-        g.memberCount || 0,
-        (g.memberNames || []).join(', '),
-        g.kidsCount ?? 0,
-        (g.kidNames || []).join(', '),
-        (g.memberCount || 0) + (g.kidsCount ?? 0),
-        g.phone || '',
-        g.note || '',
-        g.checkedIn ? 'Checked In' : 'Pending',
-        g.checkedIn ? formatTimestamp(g.checkedInAt) : '',
-        formatTimestamp(g.createdAt),
-      ]);
+      records.map((g, idx) => {
+        const totalReg = (g.memberCount || 0) + (g.kidsCount ?? 0);
+        const arrived = g.checkedInCount ?? (g.checkedIn ? totalReg : 0);
+        const absent = Math.max(0, totalReg - arrived);
+        const extra = g.extraGuestsCount ?? Math.max(0, arrived - totalReg);
+        const statusLabel =
+          arrived === 0
+            ? 'Pending'
+            : arrived < totalReg
+              ? `Partial (${arrived}/${totalReg})`
+              : arrived > totalReg
+                ? `Extra (+${extra})`
+                : 'Completed';
+
+        return [
+          idx + 1,
+          g.passId,
+          g.guestName,
+          g.empCode || '',
+          g.department || '',
+          g.memberCount || 0,
+          (g.memberNames || []).join(', '),
+          g.kidsCount ?? 0,
+          (g.kidNames || []).join(', '),
+          totalReg,
+          arrived,
+          absent,
+          extra,
+          (g.checkedInNames || []).join(', '),
+          g.phone || '',
+          g.note || '',
+          statusLabel,
+          arrived > 0 ? formatTimestamp(g.lastCheckinAt || g.checkedInAt) : '',
+          formatTimestamp(g.createdAt),
+        ];
+      });
 
     const workbook = XLSX.utils.book_new();
 
@@ -289,7 +350,7 @@ export function HostDashboardView({
     allSheet['!cols'] = EXCEL_COL_WIDTHS;
     XLSX.utils.book_append_sheet(workbook, allSheet, 'All Registered');
 
-    const checkedInList = guests.filter((g) => g.checkedIn);
+    const checkedInList = guests.filter((g) => (g.checkedInCount ?? (g.checkedIn ? 1 : 0)) > 0);
     const checkedInSheet = XLSX.utils.aoa_to_sheet([EXCEL_HEADERS, ...buildRows(checkedInList)]);
     checkedInSheet['!cols'] = EXCEL_COL_WIDTHS;
     XLSX.utils.book_append_sheet(workbook, checkedInSheet, 'Checked In');
@@ -297,7 +358,6 @@ export function HostDashboardView({
     XLSX.writeFile(workbook, 'NewYear2027-Guest-Data.xlsx');
   };
 
-  // --- Simple Admin ID & Password Login ---
   if (!adminId) {
     const isSetupMode = Boolean(adminStatus && !adminStatus.configured);
     return (
@@ -473,36 +533,33 @@ export function HostDashboardView({
       {/* KPI Summary Strip */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-6 bg-[#060A1C]/84 backdrop-blur-md border border-[#D4AF37]/25 rounded-xl p-6">
         <div>
-          <p className="text-xs font-semibold text-[#D6DBE8]">Total Registered</p>
+          <p className="text-xs font-semibold text-[#D6DBE8]">Registered Passes</p>
           <p className="font-mono text-3xl font-bold text-white tabular-nums mt-1">
-            {metrics.totalFamilies}
-          </p>
-        </div>
-        <div>
-          <p className="text-xs font-semibold text-[#D6DBE8]">Expected Attendees</p>
-          <p className="font-mono text-3xl font-bold text-[#F6E29C] tabular-nums mt-1">
-            {metrics.totalHeadcount}{' '}
+            {metrics.totalFamilies}{' '}
             <span className="text-xs font-sans font-medium text-[#D6DBE8]">
-              ({metrics.totalAdults} adults, {metrics.totalKids} kids)
+              ({metrics.totalHeadcount} people)
             </span>
           </p>
         </div>
         <div>
-          <p className="text-xs font-semibold text-[#D6DBE8]">Checked In</p>
+          <p className="text-xs font-semibold text-[#D6DBE8]">Actual Arrived at Gate</p>
           <p className="font-mono text-3xl font-bold text-emerald-400 tabular-nums mt-1">
-            {metrics.checkedInFamilies}{' '}
+            {metrics.checkedInHeadcount}{' '}
             <span className="text-xs font-sans font-medium text-[#D6DBE8]">
-              ({metrics.checkedInHeadcount} total)
+              ({metrics.checkedInFamilies} passes)
             </span>
           </p>
         </div>
         <div>
-          <p className="text-xs font-semibold text-[#D6DBE8]">Pending Arrival</p>
-          <p className="font-mono text-3xl font-bold text-white tabular-nums mt-1">
-            {metrics.pendingFamilies}{' '}
-            <span className="text-xs font-sans font-medium text-[#D6DBE8]">
-              ({metrics.pendingHeadcount} total)
-            </span>
+          <p className="text-xs font-semibold text-[#D6DBE8]">Absent / Yet to Arrive</p>
+          <p className="font-mono text-3xl font-bold text-sky-300 tabular-nums mt-1">
+            {metrics.absentHeadcount}
+          </p>
+        </div>
+        <div>
+          <p className="text-xs font-semibold text-[#D6DBE8]">Extra Walk-In Guests</p>
+          <p className="font-mono text-3xl font-bold text-amber-400 tabular-nums mt-1">
+            +{metrics.extraHeadcount}
           </p>
         </div>
       </section>
@@ -546,11 +603,13 @@ export function HostDashboardView({
               </span>
             )}
 
-            <div className="inline-flex items-center p-1 bg-[#0C122B]/80 backdrop-blur-md border border-[#D4AF37]/20 rounded-md">
+            <div className="inline-flex flex-wrap items-center p-1 bg-[#0C122B]/80 backdrop-blur-md border border-[#D4AF37]/20 rounded-md">
               {(
                 [
-                  ['all', 'All Registered'],
-                  ['checked_in', 'Checked In'],
+                  ['all', 'All'],
+                  ['checked_in', 'Arrived'],
+                  ['partial', 'Partial'],
+                  ['over_limit', 'Extra Guests'],
                   ['pending', 'Pending'],
                 ] as [FilterKey, string][]
               ).map(([key, label]) => (
@@ -614,90 +673,117 @@ export function HostDashboardView({
                   <tr className="border-b border-white/10 text-xs text-[#A09B90]">
                     <th className="py-3.5 px-4 font-medium">Guest &amp; Employee Info</th>
                     <th className="py-3.5 px-4 font-medium">Pass ID</th>
-                    <th className="py-3.5 px-4 font-medium">Adults / Kids &amp; Names</th>
-                    <th className="py-3.5 px-4 font-medium">Phone</th>
+                    <th className="py-3.5 px-4 font-medium">Registered &amp; Names</th>
+                    <th className="py-3.5 px-4 font-medium">Entry Record (Arrived / Absent)</th>
                     <th className="py-3.5 px-4 font-medium">Gate Status</th>
                     <th className="py-3.5 px-4 font-medium text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/8 text-sm">
-                  {filteredGuests.map((guest) => (
-                    <tr key={guest.passId} className="hover:bg-white/[0.02] transition-colors">
-                      <td className="py-3.5 px-4">
-                        <p className="font-semibold text-[#F4F1EA]">{guest.guestName}</p>
-                        <p className="text-xs text-[#A09B90]">
-                          {guest.empCode || 'No Emp Code'}
-                          {guest.department ? ` · ${guest.department}` : ''}
-                        </p>
-                      </td>
-                      <td className="py-3.5 px-4 font-mono text-xs text-[#D4AF37] tabular-nums whitespace-nowrap">
-                        {guest.passId}
-                      </td>
-                      <td className="py-3.5 px-4 text-xs text-[#C8C3B8]">
-                        <p className="font-mono text-[#F4F1EA] tabular-nums">
-                          {guest.memberCount} {guest.memberCount === 1 ? 'Adult' : 'Adults'}
-                          {(guest.kidsCount ?? 0) > 0
-                            ? ` · ${guest.kidsCount} ${guest.kidsCount === 1 ? 'Kid' : 'Kids'}`
-                            : ''}
-                        </p>
-                        {guest.memberNames && guest.memberNames.length > 0 && (
-                          <p className="text-[#A09B90] mt-0.5">
-                            Members: {guest.memberNames.join(', ')}
+                  {filteredGuests.map((guest) => {
+                    const totalReg = (guest.memberCount || 1) + (guest.kidsCount ?? 0);
+                    const arrived = guest.checkedInCount ?? (guest.checkedIn ? totalReg : 0);
+                    const absent = Math.max(0, totalReg - arrived);
+                    const extra = guest.extraGuestsCount ?? Math.max(0, arrived - totalReg);
+
+                    return (
+                      <tr key={guest.passId} className="hover:bg-white/[0.02] transition-colors">
+                        <td className="py-3.5 px-4">
+                          <p className="font-semibold text-[#F4F1EA]">{guest.guestName}</p>
+                          <p className="text-xs text-[#A09B90]">
+                            {guest.empCode || 'No Emp Code'}
+                            {guest.department ? ` · ${guest.department}` : ''}
                           </p>
-                        )}
-                        {guest.kidNames && guest.kidNames.length > 0 && (
-                          <p className="text-[#A09B90] mt-0.5">
-                            Kids: {guest.kidNames.join(', ')}
+                        </td>
+                        <td className="py-3.5 px-4 font-mono text-xs text-[#D4AF37] tabular-nums whitespace-nowrap">
+                          {guest.passId}
+                        </td>
+                        <td className="py-3.5 px-4 text-xs text-[#C8C3B8]">
+                          <p className="font-mono text-[#F4F1EA] tabular-nums">
+                            {totalReg} Total ({guest.memberCount}A + {guest.kidsCount ?? 0}K)
                           </p>
-                        )}
-                      </td>
-                      <td className="py-3.5 px-4 text-xs text-[#C8C3B8]">
-                        <p>{guest.phone || '—'}</p>
-                        {guest.note && <p className="text-[#A09B90] mt-0.5">{guest.note}</p>}
-                      </td>
-                      <td className="py-3.5 px-4 text-xs whitespace-nowrap">
-                        {guest.checkedIn ? (
-                          <span className="text-emerald-400 font-medium">
-                            Checked In · {formatTimestamp(guest.checkedInAt)}
-                          </span>
-                        ) : (
-                          <span className="text-[#A09B90]">Pending Arrival</span>
-                        )}
-                      </td>
-                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setPreviewGuest(guest)}
-                            title="View QR Pass"
-                            className="p-2 text-[#C8C3B8] hover:text-[#D4AF37] rounded hover:bg-white/5 transition-colors"
-                          >
-                            <QrCode className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyAction === guest.passId}
-                            onClick={() => handleToggleGuestCheckIn(guest)}
-                            className={`px-2.5 py-1.5 text-xs font-medium rounded border transition-colors whitespace-nowrap ${
-                              guest.checkedIn
-                                ? 'border-white/15 text-[#A09B90] hover:text-[#F4F1EA]'
-                                : 'border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10'
-                            }`}
-                          >
-                            {guest.checkedIn ? 'Undo' : 'Check In'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => requestDeleteGuest(guest)}
-                            title="Remove guest"
-                            className="p-2 text-[#A09B90] hover:text-red-400 rounded hover:bg-white/5 transition-colors"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                          {guest.memberNames && guest.memberNames.length > 0 && (
+                            <p className="text-[#A09B90] mt-0.5">
+                              Members: {guest.memberNames.join(', ')}
+                            </p>
+                          )}
+                          {guest.kidNames && guest.kidNames.length > 0 && (
+                            <p className="text-[#A09B90] mt-0.5">
+                              Kids: {guest.kidNames.join(', ')}
+                            </p>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-xs whitespace-nowrap">
+                          {arrived === 0 ? (
+                            <span className="text-[#A09B90]">0 / {totalReg} Arrived</span>
+                          ) : (
+                            <div className="space-y-0.5">
+                              <p className="font-mono font-semibold text-emerald-400">
+                                {arrived} / {totalReg} Arrived
+                              </p>
+                              {absent > 0 && (
+                                <p className="text-sky-300">{absent} Absent / Pending</p>
+                              )}
+                              {extra > 0 && (
+                                <p className="text-amber-300 font-semibold">+{extra} Extra Guest</p>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-xs whitespace-nowrap">
+                          {arrived === 0 ? (
+                            <span className="text-[#A09B90]">Pending Arrival</span>
+                          ) : arrived < totalReg ? (
+                            <span className="text-sky-300 font-medium">
+                              Partial · {formatTimestamp(guest.lastCheckinAt || guest.checkedInAt)}
+                            </span>
+                          ) : arrived > totalReg ? (
+                            <span className="text-amber-300 font-medium">
+                              Extra (+{extra}) ·{' '}
+                              {formatTimestamp(guest.lastCheckinAt || guest.checkedInAt)}
+                            </span>
+                          ) : (
+                            <span className="text-emerald-400 font-medium">
+                              Completed ·{' '}
+                              {formatTimestamp(guest.lastCheckinAt || guest.checkedInAt)}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setPreviewGuest(guest)}
+                              title="View QR Pass"
+                              className="p-2 text-[#C8C3B8] hover:text-[#D4AF37] rounded hover:bg-white/5 transition-colors"
+                            >
+                              <QrCode className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyAction === guest.passId}
+                              onClick={() => handleToggleGuestCheckIn(guest)}
+                              className={`px-2.5 py-1.5 text-xs font-medium rounded border transition-colors whitespace-nowrap ${
+                                arrived > 0
+                                  ? 'border-white/15 text-[#A09B90] hover:text-[#F4F1EA]'
+                                  : 'border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10'
+                              }`}
+                            >
+                              {arrived > 0 ? 'Reset' : 'Check In All'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => requestDeleteGuest(guest)}
+                              title="Remove guest"
+                              className="p-2 text-[#A09B90] hover:text-red-400 rounded hover:bg-white/5 transition-colors"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
