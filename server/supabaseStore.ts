@@ -4,6 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
+export type CheckInStatus = 'pending' | 'partial' | 'completed' | 'over_limit';
+
 export interface StoredGuest {
   passId: string;
   guestName: string;
@@ -19,6 +21,11 @@ export interface StoredGuest {
   note: string;
   checkedIn: boolean;
   checkedInAt: string | null;
+  checkedInCount: number;
+  extraGuestsCount: number;
+  checkinStatus: CheckInStatus;
+  lastCheckinAt: string | null;
+  checkedInNames: string[];
   syncedToGoogle: boolean;
   source: 'web_form' | 'google_form' | 'host_manual';
   createdAt: string;
@@ -45,6 +52,11 @@ interface SupabaseGuestRow {
   note: string;
   checked_in: boolean;
   checked_in_at: string | null;
+  checked_in_count?: number | null;
+  extra_guests_count?: number | null;
+  checkin_status?: string | null;
+  last_checkin_at?: string | null;
+  checked_in_names?: string[] | null;
   source: string;
   created_at: string;
 }
@@ -172,12 +184,39 @@ function rowToGuest(row: SupabaseGuestRow): StoredGuest {
     ? (row.source as StoredGuest['source'])
     : 'web_form';
 
+  const memberCount = Number(row.member_count) || 1;
+  const kidsCount = Number(row.kids_count) || 0;
+  const totalRegistered = memberCount + kidsCount;
+  const checkedIn = Boolean(row.checked_in);
+  const rawCheckedInCount =
+    row.checked_in_count !== null && row.checked_in_count !== undefined
+      ? Number(row.checked_in_count)
+      : checkedIn
+        ? totalRegistered
+        : 0;
+  const extraGuestsCount =
+    row.extra_guests_count !== null && row.extra_guests_count !== undefined
+      ? Number(row.extra_guests_count)
+      : Math.max(0, rawCheckedInCount - totalRegistered);
+
+  const allowedStatuses = new Set(['pending', 'partial', 'completed', 'over_limit']);
+  let checkinStatus: CheckInStatus = 'pending';
+  if (row.checkin_status && allowedStatuses.has(row.checkin_status)) {
+    checkinStatus = row.checkin_status as CheckInStatus;
+  } else if (rawCheckedInCount > totalRegistered) {
+    checkinStatus = 'over_limit';
+  } else if (rawCheckedInCount === totalRegistered && totalRegistered > 0) {
+    checkinStatus = 'completed';
+  } else if (rawCheckedInCount > 0) {
+    checkinStatus = 'partial';
+  }
+
   return {
     passId: row.pass_id,
     guestName: row.guest_name,
     familyName: row.family_name,
-    memberCount: Number(row.member_count) || 1,
-    kidsCount: Number(row.kids_count) || 0,
+    memberCount,
+    kidsCount,
     empCode: row.emp_code || '',
     department: row.department || '',
     memberNames: Array.isArray(row.member_names) ? row.member_names : [],
@@ -185,8 +224,13 @@ function rowToGuest(row: SupabaseGuestRow): StoredGuest {
     foodPreference: food,
     phone: row.phone || '',
     note: row.note || '',
-    checkedIn: Boolean(row.checked_in),
+    checkedIn,
     checkedInAt: row.checked_in_at || null,
+    checkedInCount: rawCheckedInCount,
+    extraGuestsCount,
+    checkinStatus,
+    lastCheckinAt: row.last_checkin_at || row.checked_in_at || null,
+    checkedInNames: Array.isArray(row.checked_in_names) ? row.checked_in_names : [],
     syncedToGoogle: false,
     source,
     createdAt: row.created_at || new Date().toISOString(),
@@ -267,6 +311,11 @@ export function toPublicPass(guest: StoredGuest) {
     foodPreference: guest.foodPreference,
     checkedIn: guest.checkedIn,
     checkedInAt: guest.checkedInAt,
+    checkedInCount: guest.checkedInCount,
+    extraGuestsCount: guest.extraGuestsCount,
+    checkinStatus: guest.checkinStatus,
+    lastCheckinAt: guest.lastCheckinAt,
+    checkedInNames: guest.checkedInNames,
     syncedToGoogle: guest.syncedToGoogle,
     source: guest.source,
     createdAt: guest.createdAt,
@@ -324,6 +373,11 @@ export async function createGuestRecord(body: Record<string, unknown>): Promise<
           note,
           checked_in: false,
           checked_in_at: null,
+          checked_in_count: 0,
+          extra_guests_count: 0,
+          checkin_status: 'pending',
+          last_checkin_at: null,
+          checked_in_names: [],
           source: 'web_form',
           created_at: nowIso,
         })
@@ -334,7 +388,7 @@ export async function createGuestRecord(body: Record<string, unknown>): Promise<
         return rowToGuest(data);
       }
       if (error?.code === '23505') {
-        continue; // Retry rare pass_id collision
+        continue;
       }
       if (error) {
         console.error('Supabase insert guest failed:', error.code || error.message);
@@ -365,6 +419,11 @@ export async function createGuestRecord(body: Record<string, unknown>): Promise<
     note,
     checkedIn: false,
     checkedInAt: null,
+    checkedInCount: 0,
+    extraGuestsCount: 0,
+    checkinStatus: 'pending',
+    lastCheckinAt: null,
+    checkedInNames: [],
     syncedToGoogle: false,
     source: 'web_form',
     createdAt: new Date().toISOString(),
@@ -417,22 +476,84 @@ export async function listAllGuests(): Promise<StoredGuest[]> {
   return [...loadLocalGuests()];
 }
 
+export interface CheckInUpdateOptions {
+  checkedIn: boolean;
+  enteringCount?: number;
+  selectedNames?: string[];
+  reset?: boolean;
+}
+
 export async function updateGuestCheckIn(
   rawPassId: string,
-  checkedIn: boolean
+  options: boolean | CheckInUpdateOptions
 ): Promise<StoredGuest | null> {
   const normalized = normalizePassId(rawPassId);
   if (!PASS_ID_REGEX.test(normalized)) return null;
 
-  const checkedInAt = checkedIn ? new Date().toISOString() : null;
+  const existing = await findGuestByPassId(normalized);
+  if (!existing) return null;
+
+  const opts: CheckInUpdateOptions =
+    typeof options === 'boolean' ? { checkedIn: options } : options;
+
+  const totalRegistered = (existing.memberCount || 1) + (existing.kidsCount || 0);
+  const nowIso = new Date().toISOString();
+
+  let newCheckedIn = false;
+  let newCheckedInAt: string | null = null;
+  let newCheckedInCount = 0;
+  let newExtraGuestsCount = 0;
+  let newStatus: CheckInStatus = 'pending';
+  let newLastCheckinAt: string | null = null;
+  let newCheckedInNames: string[] = [];
+
+  if (!opts.checkedIn || opts.reset) {
+    // Reset / Undo Check-In
+    newCheckedIn = false;
+    newCheckedInAt = null;
+    newCheckedInCount = 0;
+    newExtraGuestsCount = 0;
+    newStatus = 'pending';
+    newLastCheckinAt = null;
+    newCheckedInNames = [];
+  } else {
+    const increment =
+      opts.enteringCount !== undefined && Number.isFinite(Number(opts.enteringCount))
+        ? Math.max(1, Math.min(50, Math.round(Number(opts.enteringCount))))
+        : totalRegistered;
+
+    const prevCount = existing.checkedInCount || 0;
+    newCheckedInCount = prevCount + increment;
+    newExtraGuestsCount = Math.max(0, newCheckedInCount - totalRegistered);
+
+    if (newCheckedInCount > totalRegistered) {
+      newStatus = 'over_limit';
+    } else if (newCheckedInCount === totalRegistered) {
+      newStatus = 'completed';
+    } else {
+      newStatus = 'partial';
+    }
+
+    newCheckedIn = newCheckedInCount > 0;
+    newCheckedInAt = existing.checkedInAt || nowIso;
+    newLastCheckinAt = nowIso;
+
+    const incomingNames = sanitizeStringArray(opts.selectedNames, 35, 80);
+    newCheckedInNames = Array.from(new Set([...(existing.checkedInNames || []), ...incomingNames]));
+  }
 
   const client = getSupabaseClient();
   if (client) {
     const { data, error } = await client
       .from('guests')
       .update({
-        checked_in: checkedIn,
-        checked_in_at: checkedInAt,
+        checked_in: newCheckedIn,
+        checked_in_at: newCheckedInAt,
+        checked_in_count: newCheckedInCount,
+        extra_guests_count: newExtraGuestsCount,
+        checkin_status: newStatus,
+        last_checkin_at: newLastCheckinAt,
+        checked_in_names: newCheckedInNames,
       })
       .eq('pass_id', normalized)
       .select('*')
@@ -451,8 +572,13 @@ export async function updateGuestCheckIn(
 
   const updated: StoredGuest = {
     ...guests[idx],
-    checkedIn,
-    checkedInAt,
+    checkedIn: newCheckedIn,
+    checkedInAt: newCheckedInAt,
+    checkedInCount: newCheckedInCount,
+    extraGuestsCount: newExtraGuestsCount,
+    checkinStatus: newStatus,
+    lastCheckinAt: newLastCheckinAt,
+    checkedInNames: newCheckedInNames,
   };
   const next = [...guests];
   next[idx] = updated;
