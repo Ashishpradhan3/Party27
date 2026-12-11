@@ -151,13 +151,39 @@ export function InvitationView({
       setFormError('Please enter your Department.');
       return;
     }
+
+    // Mandatory check for all accompanying adult members
+    const cleanedMemberNames = memberNames.map((n) => n.trim());
+    const expectedExtraMembers = Math.max(0, memberCount - 1);
+    if (
+      cleanedMemberNames.length < expectedExtraMembers ||
+      cleanedMemberNames.slice(0, expectedExtraMembers).some((n) => n.length < 2)
+    ) {
+      setFormError(
+        `Please enter the full name for all ${expectedExtraMembers} accompanying adult ${
+          expectedExtraMembers === 1 ? 'member' : 'members'
+        }.`
+      );
+      return;
+    }
+
+    // Mandatory check for all kids if kidsCount > 0
+    const cleanedKidNames = kidNames.map((n) => n.trim());
+    if (
+      kidsCount > 0 &&
+      (cleanedKidNames.length < kidsCount ||
+        cleanedKidNames.slice(0, kidsCount).some((n) => n.length < 2))
+    ) {
+      setFormError(
+        `Please enter the name for all ${kidsCount} ${kidsCount === 1 ? 'kid' : 'kids'}.`
+      );
+      return;
+    }
+
     if (cleanPhone.length > 0 && cleanPhone.replace(/[^\d+]/g, '').length < 7) {
       setFormError('Please enter a valid mobile or WhatsApp number.');
       return;
     }
-
-    const cleanedMemberNames = memberNames.map((n) => n.trim()).filter(Boolean);
-    const cleanedKidNames = kidNames.map((n) => n.trim()).filter(Boolean);
 
     setSubmitting(true);
     try {
@@ -167,9 +193,9 @@ export function InvitationView({
         empCode: cleanEmpCode,
         department: cleanDept,
         memberCount,
-        memberNames: cleanedMemberNames,
+        memberNames: cleanedMemberNames.slice(0, expectedExtraMembers),
         kidsCount,
-        kidNames: cleanedKidNames,
+        kidNames: cleanedKidNames.slice(0, kidsCount),
         foodPreference: 'Veg',
         phone: cleanPhone,
         note: note.trim(),
@@ -392,7 +418,6 @@ export function InvitationView({
                         key={unit.label}
                         className="relative overflow-hidden rounded-lg bg-gradient-to-b from-[#131A3D]/90 to-[#090D22]/95 border border-[#D4AF37]/40 pt-5 pb-4 px-3 text-center shadow-[inset_0_1px_0_rgba(246,226,156,0.3)]"
                       >
-                        {/* Split-flap chronometer center hairline */}
                         <div
                           aria-hidden="true"
                           className="pointer-events-none absolute inset-x-0 top-[46%] h-px bg-black/45"
@@ -661,17 +686,19 @@ export function InvitationView({
                   </div>
                 </div>
 
-                {/* Dynamic Accompanying Member Name Inputs */}
+                {/* Dynamic Accompanying Member Name Inputs (Mandatory when memberCount >= 2) */}
                 {memberNames.length > 0 && (
                   <div className="space-y-3 border-t border-white/10 pt-4">
                     <span className="block text-xs font-medium text-[#D4AF37]">
-                      Accompanying Member Names
+                      Accompanying Member Names *
                     </span>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       {memberNames.map((name, idx) => (
                         <input
                           key={`member-${idx}`}
                           type="text"
+                          required
+                          minLength={2}
                           maxLength={80}
                           value={name}
                           onChange={(e) => {
@@ -679,7 +706,7 @@ export function InvitationView({
                             updated[idx] = e.target.value;
                             setMemberNames(updated);
                           }}
-                          placeholder={`Member ${idx + 2} Name`}
+                          placeholder={`Member ${idx + 2} Name *`}
                           aria-label={`Member ${idx + 2} Name`}
                           className="w-full px-3.5 py-2.5 text-sm bg-[#070B1C]/75 border border-white/15 rounded text-[#F4F1EA] placeholder:text-[#6B675E] focus:outline-none focus:border-[#D4AF37]"
                         />
@@ -688,17 +715,19 @@ export function InvitationView({
                   </div>
                 )}
 
-                {/* Dynamic Kid Name Inputs */}
+                {/* Dynamic Kid Name Inputs (Mandatory when kidsCount >= 1) */}
                 {kidNames.length > 0 && (
                   <div className="space-y-3 border-t border-white/10 pt-4">
                     <span className="block text-xs font-medium text-[#D4AF37]">
-                      Kid Names
+                      Kid Names *
                     </span>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       {kidNames.map((name, idx) => (
                         <input
                           key={`kid-${idx}`}
                           type="text"
+                          required
+                          minLength={2}
                           maxLength={80}
                           value={name}
                           onChange={(e) => {
@@ -706,7 +735,7 @@ export function InvitationView({
                             updated[idx] = e.target.value;
                             setKidNames(updated);
                           }}
-                          placeholder={`Kid ${idx + 1} Name`}
+                          placeholder={`Kid ${idx + 1} Name *`}
                           aria-label={`Kid ${idx + 1} Name`}
                           className="w-full px-3.5 py-2.5 text-sm bg-[#070B1C]/75 border border-white/15 rounded text-[#F4F1EA] placeholder:text-[#6B675E] focus:outline-none focus:border-[#D4AF37]"
                         />
