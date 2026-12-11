@@ -45,9 +45,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   }
 
   const checkedIn = Boolean(body.checkedIn);
+  const enteringCount =
+    body.enteringCount !== undefined ? Number(body.enteringCount) : undefined;
+  const selectedNames = Array.isArray(body.selectedNames)
+    ? body.selectedNames.filter((n): n is string => typeof n === 'string')
+    : undefined;
+  const reset = Boolean(body.reset);
 
   try {
-    const updated = await updateGuestCheckIn(normalized, checkedIn);
+    const updated = await updateGuestCheckIn(normalized, {
+      checkedIn,
+      enteringCount,
+      selectedNames,
+      reset,
+    });
     if (!updated) {
       sendJson(res, 404, { error: 'Guest pass not found.' });
       return;
