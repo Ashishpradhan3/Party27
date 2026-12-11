@@ -2,6 +2,7 @@ import type { Timestamp } from 'firebase/firestore';
 
 export type FoodPreference = 'Veg' | 'Non-Veg' | 'Both' | 'Jain';
 export type GuestSource = 'web_form' | 'google_form' | 'host_manual';
+export type CheckInStatus = 'pending' | 'partial' | 'completed' | 'over_limit';
 export type AppTab = 'invitation' | 'rsvp' | 'scanner' | 'host';
 
 export const HOST_ADMIN_EMAIL = 'ashishpradhan0311@gmail.com';
@@ -60,6 +61,11 @@ export interface GuestPass {
   foodPreference: FoodPreference;
   checkedIn: boolean;
   checkedInAt?: Timestamp | string | null;
+  checkedInCount?: number;
+  extraGuestsCount?: number;
+  checkinStatus?: CheckInStatus;
+  lastCheckinAt?: string | null;
+  checkedInNames?: string[];
   syncedToGoogle: boolean;
   source: GuestSource;
   createdAt?: Timestamp | string | null;
